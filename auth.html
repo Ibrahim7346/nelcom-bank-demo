@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NELCOM | Demo Account</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      font-family: system-ui, sans-serif;
+      background: #101827;
+      color: #f8fafc;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 420px;
+      padding: 30px;
+      border: 1px solid #334155;
+      border-radius: 18px;
+      background: #1e293b;
+      box-shadow: 0 20px 60px #0004;
+    }
+
+    .brand { font-size: 27px; font-weight: 800; }
+    .sub { color: #94a3b8; margin: 8px 0 25px; }
+
+    label {
+      display: block;
+      margin: 16px 0 7px;
+      font-size: 14px;
+    }
+
+    input {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #475569;
+      border-radius: 9px;
+      background: #0f172a;
+      color: white;
+      font: inherit;
+    }
+
+    button {
+      width: 100%;
+      margin-top: 18px;
+      padding: 12px;
+      border: 0;
+      border-radius: 9px;
+      background: #38bdf8;
+      color: #082f49;
+      font: inherit;
+      font-weight: 750;
+      cursor: pointer;
+    }
+
+    button.secondary {
+      margin-top: 10px;
+      background: #334155;
+      color: white;
+    }
+
+    .notice {
+      display: none;
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 9px;
+      overflow-wrap: anywhere;
+      background: #334155;
+    }
+
+    .notice.show { display: block; }
+    .notice.error { background: #7f1d1d; }
+    .notice.success { background: #14532d; }
+
+    .small {
+      margin-top: 20px;
+      color: #94a3b8;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">NELCOM</div>
+    <p class="sub">Create an account or sign in to your demo wallet.</p>
+
+    <form id="authForm">
+      <label for="email">Email address</label>
+      <input id="email" type="email" maxlength="254"
+             autocomplete="email" required>
+
+      <label for="password">Password</label>
+      <input id="password" type="password" minlength="12" maxlength="128"
+             autocomplete="current-password" required>
+
+      <button type="submit" id="loginButton">Log in</button>
+      <button type="button" class="secondary" id="registerButton">
+        Create account
+      </button>
+
+      <p style="text-align:right; margin:12px 0 0;">
+        <a href="#" id="forgotPasswordLink"
+           style="color:#7dd3fc; font-size:14px;">
+          Forgot password?
+        </a>
+      </p>
+
+      <section id="recoveryPanel" hidden
+               style="margin-top:18px; padding-top:16px; border-top:1px solid #475569;">
+        <h3 style="margin:0 0 8px;">Recover your password</h3>
+        <p style="color:#94a3b8; font-size:13px; line-height:1.5;">
+          Enter your email to request a recovery link. This local demo does
+          not send email; eligible recovery links appear in the development
+          server terminal when local recovery mode is enabled.
+        </p>
+        <label for="recoveryEmail">Email address</label>
+        <input id="recoveryEmail" type="email" maxlength="254"
+               autocomplete="email">
+        <button type="button" class="secondary" id="requestResetButton">
+          Request recovery link
+        </button>
+      </section>
+    </form>
+
+    <button type="button" class="secondary" id="googleButton">
+      Continue with Google
+    </button>
+
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
+    <p class="small">
+      DEMO ONLY — New accounts start with fictional ₦5,000 demo funds.
+      No real money can be deposited or transferred.
+    </p>
+  </main>
+
+  <script>
+    const form = document.getElementById("authForm");
+    const notice = document.getElementById("notice");
+    let mode = "login";
+
+    const authErrors = {
+      google_not_configured:
+        "Google sign-in is not configured. Check the server environment.",
+      google_signin_failed:
+        "Google sign-in failed. Please try again.",
+      google_email_unverified:
+        "Google did not provide a verified email address.",
+      account_exists:
+        "An account with this email already exists. Enter that email and sign in with your existing password. If you forgot your password, use the password-recovery option once it is available."
+    };
+
+    const queryError = new URLSearchParams(window.location.search).get("error");
+    if (queryError && authErrors[queryError]) {
+      message(authErrors[queryError], "error");
+      window.history.replaceState({}, document.title, "/auth");
+    }
+
+    function message(text, type = "") {
+      notice.textContent = text;
+      notice.className = "notice show " + type;
+    }
+
+    async function sendAuth(endpoint) {
+      if (!form.reportValidity()) return;
+
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+          message(result.error || "The request failed.", "error");
+          return;
+        }
+
+        message(
+          result.message || "Signed in successfully.",
+          "success"
+        );
+
+        if (response.ok) {
+          window.location.assign("/");
+        }
+      } catch (error) {
+        message(
+          "Could not reach NELCOM. Make sure the Flask server is running.",
+          "error"
+        );
+      }
+    }
+
+    document.getElementById("googleButton").addEventListener("click", () => {
+      window.location.assign("/auth/google");
+    });
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      sendAuth("/api/login");
+    });
+
+    document.getElementById("registerButton").addEventListener("click", () => {
+      sendAuth("/api/register");
+    });
+
+    const forgotPasswordLink =
+      document.getElementById("forgotPasswordLink");
+    const recoveryPanel =
+      document.getElementById("recoveryPanel");
+    const recoveryEmail =
+      document.getElementById("recoveryEmail");
+    const requestResetButton =
+      document.getElementById("requestResetButton");
+
+    forgotPasswordLink.addEventListener("click", event => {
+      event.preventDefault();
+      recoveryPanel.hidden = !recoveryPanel.hidden;
+
+      if (!recoveryPanel.hidden) {
+        const email = document.getElementById("email").value.trim();
+        if (email) recoveryEmail.value = email;
+        recoveryEmail.focus();
+      }
+    });
+
+    requestResetButton.addEventListener("click", async () => {
+      const email = recoveryEmail.value.trim();
+
+      if (!recoveryEmail.reportValidity() || !email) {
+        recoveryEmail.focus();
+        return;
+      }
+
+      requestResetButton.disabled = true;
+
+      try {
+        const response = await fetch("/api/password-reset/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email })
+        });
+
+        const result = await response.json();
+        message(
+          result.message ||
+            "If the account matches, follow the recovery instructions.",
+          response.ok ? "success" : "error"
+        );
+      } catch (error) {
+        message(
+          "Could not reach NELCOM. Check that the Flask server is running.",
+          "error"
+        );
+      } finally {
+        requestResetButton.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

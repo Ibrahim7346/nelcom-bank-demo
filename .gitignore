@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Local databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Backups and checkpoints
+*.backup.*
+*.before-*
+*.pre-*
+*.bak
+*.bak.*
+checkpoints/
+app.backup.py
+index.backup.html
+dashboard.before-*.js
+static/dashboard.before-*.js
+static/dashboard.js.before-*
+
+# Logs and local-only files
+*.log
+/uploads/
+/PROJECT_NOTES.md
