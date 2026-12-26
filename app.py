@@ -84,16 +84,40 @@ def init_db():
         if "avatar_filename" not in user_columns:
             con.execute("ALTER TABLE users ADD COLUMN avatar_filename TEXT")
 
-        # Preserve the original transactions table and add user_id safely.
-        columns = {
+        # Create the transactions table for fresh installations.
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS transactions (
+                id TEXT PRIMARY KEY,
+                amount TEXT NOT NULL,
+                bank TEXT,
+                account_last4 TEXT,
+                status TEXT,
+                created_at TEXT NOT NULL,
+                user_id TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+        # Safely add fields missing from older transaction databases.
+        transaction_columns = {
             row["name"]
             for row in con.execute("PRAGMA table_info(transactions)")
         }
 
-        if "user_id" not in columns:
-            con.execute(
-                "ALTER TABLE transactions ADD COLUMN user_id TEXT"
-            )
+        transaction_migrations = {
+            "amount": "TEXT",
+            "bank": "TEXT",
+            "account_last4": "TEXT",
+            "status": "TEXT",
+            "created_at": "TEXT",
+            "user_id": "TEXT",
+        }
+
+        for column, column_type in transaction_migrations.items():
+            if column not in transaction_columns:
+                con.execute(
+                    f"ALTER TABLE transactions ADD COLUMN {column} {column_type}"
+                )
 
         # Store fictional beneficiaries separately for each demo user.
         con.execute("""
@@ -148,8 +172,30 @@ def auth_page():
     return send_from_directory(".", "auth.html")
 
 
+PASSWORD_RESET_MAX_REQUESTS = 5
+PASSWORD_RESET_WINDOW_SECONDS = 900
+PASSWORD_RESET_REQUESTS = defaultdict(deque)
+PASSWORD_RESET_REQUEST_LOCK = Lock()
+
+
 @app.post("/api/password-reset/request")
 def request_password_reset():
+    client_ip = request.remote_addr or "unknown"
+    now = monotonic()
+
+    with PASSWORD_RESET_REQUEST_LOCK:
+        attempts = PASSWORD_RESET_REQUESTS[client_ip]
+
+        while attempts and now - attempts[0] >= PASSWORD_RESET_WINDOW_SECONDS:
+            attempts.popleft()
+
+        if len(attempts) >= PASSWORD_RESET_MAX_REQUESTS:
+            return jsonify({
+                "error": "Too many recovery requests. Try again later."
+            }), 429
+
+        attempts.append(now)
+
     data = request.get_json(silent=True) or {}
     email = str(data.get("email", "")).strip().lower()
     generic_message = (

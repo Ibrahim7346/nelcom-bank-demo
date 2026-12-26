@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -21,8 +22,47 @@ class NelcomAuthTests(unittest.TestCase):
         )
         self.client = self.module.app.test_client()
 
-        # The existing app expects a transactions table during init_db().
+        # Verify initialization works with a completely empty database.
+        self.module.init_db()
+
+        # Clear the in-memory login limiter between tests.
+        with self.module.LOGIN_FAILURE_LOCK:
+            self.module.LOGIN_FAILURES.clear()
+
+        with self.module.PASSWORD_RESET_REQUEST_LOCK:
+            self.module.PASSWORD_RESET_REQUESTS.clear()
+
+    def tearDown(self):
+        os.environ.pop("NELCOM_DB_PATH", None)
+        self.temp_dir.cleanup()
+
+    def test_fresh_database_creates_required_tables_and_columns(self):
         with sqlite3.connect(self.db_path) as con:
+            tables = {
+                row[0]
+                for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+
+            self.assertTrue({
+                "users", "transactions", "beneficiaries", "password_resets"
+            }.issubset(tables))
+
+            columns = {
+                row[1]
+                for row in con.execute("PRAGMA table_info(transactions)")
+            }
+
+            self.assertTrue({
+                "id", "amount", "bank", "account_last4",
+                "status", "created_at", "user_id"
+            }.issubset(columns))
+
+    def test_legacy_transactions_are_preserved_during_migration(self):
+        legacy_db = Path(self.temp_dir.name) / "legacy_nelcom.db"
+
+        with sqlite3.connect(legacy_db) as con:
             con.execute("""
                 CREATE TABLE transactions (
                     id TEXT PRIMARY KEY,
@@ -31,16 +71,39 @@ class NelcomAuthTests(unittest.TestCase):
                     created_at TEXT
                 )
             """)
+            con.execute("""
+                INSERT INTO transactions (id, amount, description, created_at)
+                VALUES (?, ?, ?, ?)
+            """, (
+                "legacy-transaction-001",
+                "250.00",
+                "Old demo transaction",
+                "2026-01-01T12:00:00+00:00"
+            ))
 
-        self.module.init_db()
+        original_db = self.module.DB
+        try:
+            self.module.DB = legacy_db
+            self.module.init_db()
 
-        # Clear the in-memory login limiter between tests.
-        with self.module.LOGIN_FAILURE_LOCK:
-            self.module.LOGIN_FAILURES.clear()
+            with sqlite3.connect(legacy_db) as con:
+                row = con.execute("""
+                    SELECT id, amount, description, created_at,
+                           bank, account_last4, status, user_id
+                    FROM transactions
+                    WHERE id = ?
+                """, ("legacy-transaction-001",)).fetchone()
 
-    def tearDown(self):
-        os.environ.pop("NELCOM_DB_PATH", None)
-        self.temp_dir.cleanup()
+            self.assertEqual(row[0], "legacy-transaction-001")
+            self.assertEqual(row[1], "250.00")
+            self.assertEqual(row[2], "Old demo transaction")
+            self.assertEqual(row[3], "2026-01-01T12:00:00+00:00")
+            self.assertIsNone(row[4])
+            self.assertIsNone(row[5])
+            self.assertIsNone(row[6])
+            self.assertIsNone(row[7])
+        finally:
+            self.module.DB = original_db
 
     def test_dashboard_redirects_when_logged_out(self):
         response = self.client.get("/")
@@ -77,6 +140,54 @@ class NelcomAuthTests(unittest.TestCase):
             "password": "test-password-123",
         })
         self.assertEqual(response.status_code, 200)
+
+    def test_password_reset_requests_are_rate_limited_per_ip(self):
+        for _ in range(5):
+            response = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+        )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("Too many recovery requests", response.json["error"])
+
+    def test_password_reset_rate_limit_is_isolated_by_ip(self):
+        for _ in range(5):
+            response = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                environ_base={"REMOTE_ADDR": "192.0.2.10"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        blocked = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            environ_base={"REMOTE_ADDR": "192.0.2.10"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+        other_ip = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            environ_base={"REMOTE_ADDR": "192.0.2.11"},
+        )
+        self.assertEqual(other_ip.status_code, 200)
+
+    def test_password_reset_rate_limit_expires_after_window(self):
+        with patch.object(self.module, "PASSWORD_RESET_WINDOW_SECONDS", 0):
+            for _ in range(6):
+                response = self.client.post(
+                    "/api/password-reset/request",
+                    json={"email": "unknown@example.com"},
+                )
+                self.assertEqual(response.status_code, 200)
 
     def test_duplicate_registration_is_rejected(self):
         data = {
