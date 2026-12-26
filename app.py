@@ -334,11 +334,13 @@ def confirm_password_reset():
 
 @app.get("/auth/google")
 def google_login():
-    if not google_client_id or not google_client_secret:
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI")
+
+    if not google_client_id or not google_client_secret or not redirect_uri:
         return redirect("/auth?error=google_not_configured")
 
     return oauth.google.authorize_redirect(
-        os.environ["GOOGLE_REDIRECT_URI"],
+        redirect_uri,
         prompt="select_account",
     )
 

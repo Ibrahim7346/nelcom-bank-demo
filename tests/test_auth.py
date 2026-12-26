@@ -221,6 +221,37 @@ class NelcomAuthTests(unittest.TestCase):
         self.assertEqual(relogin.status_code, 200)
         self.assertEqual(second_client.get("/api/me").status_code, 200)
 
+    def test_google_login_rejects_incomplete_configuration(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GOOGLE_REDIRECT_URI", None)
+
+            with patch.object(self.module, "google_client_id", "test-client-id"):
+                with patch.object(
+                    self.module, "google_client_secret", "test-client-secret"
+                ):
+                    response = self.client.get("/auth/google")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth?error=google_not_configured",
+        )
+
+    def test_google_login_rejects_missing_credentials(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ["GOOGLE_REDIRECT_URI"] = (
+                "http://localhost/auth/google/callback"
+            )
+
+            with patch.object(self.module, "google_client_id", None):
+                response = self.client.get("/auth/google")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth?error=google_not_configured",
+        )
+
     def test_dashboard_redirects_when_logged_out(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 302)
