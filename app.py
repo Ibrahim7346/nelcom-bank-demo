@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from pathlib import Path
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from authlib.integrations.flask_client import OAuth
 import os
@@ -30,8 +31,89 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("NELCOM_HTTPS") == "1",
-    PERMANENT_SESSION_LIFETIME=3600
+    PERMANENT_SESSION_LIFETIME=3600,
+    CSRF_TRUSTED_ORIGINS=tuple(
+        origin.strip()
+        for origin in os.environ.get("NELCOM_TRUSTED_ORIGINS", "").split(",")
+        if origin.strip()
+    ),
 )
+
+
+def _parse_request_origin(value, allow_path=False):
+    """Return a normalized HTTP(S) origin, or None for invalid input."""
+    try:
+        parsed = urlsplit(value)
+
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return None
+
+        if not parsed.hostname or parsed.username or parsed.password:
+            return None
+
+        if parsed.fragment:
+            return None
+
+        if not allow_path and (
+            parsed.path not in {"", "/"} or parsed.query
+        ):
+            return None
+
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname.rstrip(".").lower()
+        port = parsed.port
+
+        if port is None:
+            port = 443 if scheme == "https" else 80
+
+        return scheme, hostname, port
+
+    except (TypeError, ValueError):
+        return None
+
+
+@app.before_request
+def validate_request_origin():
+    # Safe methods, including OAuth callbacks and automatic OPTIONS, are exempt.
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return None
+
+    origin = request.headers.get("Origin")
+    referer = request.headers.get("Referer")
+
+    if origin:
+        candidate = _parse_request_origin(origin)
+    elif referer:
+        candidate = _parse_request_origin(referer, allow_path=True)
+    else:
+        candidate = None
+
+    if candidate is None:
+        return jsonify({
+            "error": "Request origin could not be verified."
+        }), 403
+
+    configured_origins = app.config.get("CSRF_TRUSTED_ORIGINS", ())
+
+    if configured_origins:
+        trusted_origins = {
+            parsed
+            for value in configured_origins
+            if (parsed := _parse_request_origin(value)) is not None
+        }
+    else:
+        # Local-development fallback. Set NELCOM_TRUSTED_ORIGINS in deployments.
+        trusted_origins = {
+            _parse_request_origin(request.host_url, allow_path=True)
+        }
+
+    if candidate not in trusted_origins:
+        return jsonify({
+            "error": "Request origin could not be verified."
+        }), 403
+
+    return None
+
 
 oauth = OAuth(app)
 

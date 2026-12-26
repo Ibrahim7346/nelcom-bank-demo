@@ -21,8 +21,10 @@ class NelcomAuthTests(unittest.TestCase):
         self.module.app.config.update(
             TESTING=True,
             SECRET_KEY="test-only-secret",
+            CSRF_TRUSTED_ORIGINS=("http://localhost",),
         )
         self.client = self.module.app.test_client()
+        self.client.environ_base["HTTP_ORIGIN"] = "http://localhost"
 
         # Verify initialization works with a completely empty database.
         self.module.init_db()
@@ -37,6 +39,162 @@ class NelcomAuthTests(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("NELCOM_DB_PATH", None)
         self.temp_dir.cleanup()
+
+    def test_csrf_rejects_cross_origin_request(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            headers={"Origin": "https://attacker.example"},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("origin", response.json["error"].lower())
+
+    def test_csrf_rejects_request_without_origin_or_referer(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            environ_overrides={
+                "HTTP_ORIGIN": "",
+                "HTTP_REFERER": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_accepts_same_origin_referer_fallback(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            environ_overrides={
+                "HTTP_ORIGIN": "",
+                "HTTP_REFERER": "http://localhost/auth",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_csrf_accepts_referer_with_password_reset_query(self):
+        response = self.client.post(
+            "/api/password-reset/confirm",
+            json={"token": "invalid-test-token", "password": "long-test-password"},
+            environ_overrides={
+                "HTTP_ORIGIN": "",
+                "HTTP_REFERER": (
+                    "http://localhost/reset-password?token=example-token"
+                ),
+            },
+        )
+
+        # Origin validation passes; the deliberately invalid token is rejected.
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("invalid", response.json["error"].lower())
+
+    def test_csrf_rejects_null_origin(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            headers={"Origin": "null"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_rejects_malformed_origin(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            headers={"Origin": "http://localhost/attacker-path"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_rejects_referer_with_fragment(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            environ_overrides={
+                "HTTP_ORIGIN": "",
+                "HTTP_REFERER": "http://localhost/auth#attacker",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_uses_explicit_trusted_origin_allowlist(self):
+        with patch.dict(
+            self.module.app.config,
+            {"CSRF_TRUSTED_ORIGINS": ("https://bank.example",)},
+        ):
+            accepted = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                headers={"Origin": "https://bank.example"},
+            )
+            rejected = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                headers={"Origin": "http://localhost"},
+            )
+
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(rejected.status_code, 403)
+
+    def test_csrf_origin_takes_precedence_over_referer(self):
+        response = self.client.post(
+            "/api/password-reset/request",
+            json={"email": "unknown@example.com"},
+            headers={
+                "Origin": "https://attacker.example",
+                "Referer": "http://localhost/auth",
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_rejects_scheme_and_port_mismatches(self):
+        with patch.dict(
+            self.module.app.config,
+            {"CSRF_TRUSTED_ORIGINS": ("https://bank.example:8443",)},
+        ):
+            wrong_scheme = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                headers={"Origin": "http://bank.example:8443"},
+            )
+            wrong_port = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                headers={"Origin": "https://bank.example:9443"},
+            )
+
+        self.assertEqual(wrong_scheme.status_code, 403)
+        self.assertEqual(wrong_port.status_code, 403)
+
+    def test_csrf_invalid_trusted_origin_configuration_fails_closed(self):
+        with patch.dict(
+            self.module.app.config,
+            {"CSRF_TRUSTED_ORIGINS": ("not-a-valid-origin",)},
+        ):
+            response = self.client.post(
+                "/api/password-reset/request",
+                json={"email": "unknown@example.com"},
+                headers={"Origin": "http://localhost"},
+            )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_csrf_does_not_block_safe_get_requests(self):
+        response = self.client.get(
+            "/api/status",
+            headers={"Origin": "https://attacker.example"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_csrf_does_not_block_options_requests(self):
+        response = self.client.options(
+            "/api/login",
+            headers={"Origin": "https://attacker.example"},
+        )
+
+        self.assertIn(response.status_code, (200, 204))
 
     def test_fresh_database_creates_required_tables_and_columns(self):
         with sqlite3.connect(self.db_path) as con:
@@ -170,6 +328,7 @@ class NelcomAuthTests(unittest.TestCase):
         self.assertEqual(registered.status_code, 201)
 
         second_client = self.module.app.test_client()
+        second_client.environ_base["HTTP_ORIGIN"] = "http://localhost"
         login = second_client.post("/api/login", json={
             "email": "sessions@example.com",
             "password": password,
