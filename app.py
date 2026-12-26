@@ -83,6 +83,11 @@ def init_db():
             con.execute("ALTER TABLE users ADD COLUMN display_name TEXT")
         if "avatar_filename" not in user_columns:
             con.execute("ALTER TABLE users ADD COLUMN avatar_filename TEXT")
+        if "session_version" not in user_columns:
+            con.execute(
+                "ALTER TABLE users ADD COLUMN session_version "
+                "INTEGER NOT NULL DEFAULT 1"
+            )
 
         # Create the transactions table for fresh installations.
         con.execute("""
@@ -151,11 +156,20 @@ def current_user():
         return None
 
     with connect_db() as con:
-        return con.execute(
-            "SELECT id, email, balance, display_name, avatar_filename "
-            "FROM users WHERE id = ?",
+        user = con.execute(
+            "SELECT id, email, balance, display_name, avatar_filename, "
+            "session_version FROM users WHERE id = ?",
             (user_id,)
         ).fetchone()
+
+    if (
+        user is None
+        or session.get("session_version") != user["session_version"]
+    ):
+        session.clear()
+        return None
+
+    return user
 
 
 def login_required(fn):
@@ -302,7 +316,8 @@ def confirm_password_reset():
 
         new_hash = generate_password_hash(password)
         con.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, "
+            "session_version = session_version + 1 WHERE id = ?",
             (new_hash, reset["user_id"])
         )
         con.execute(
@@ -398,6 +413,7 @@ def google_callback():
 
     session.clear()
     session["user_id"] = user_id
+    session["session_version"] = 1
     session.permanent = True
     return redirect("/")
 
@@ -459,6 +475,7 @@ def register():
 
     session.clear()
     session["user_id"] = user_id
+    session["session_version"] = 1
     session.permanent = True
 
     return jsonify({
@@ -520,7 +537,8 @@ def login():
 
     with connect_db() as con:
         user = con.execute(
-            "SELECT id, email, password_hash FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, session_version "
+            "FROM users WHERE email = ?",
             (email,)
         ).fetchone()
 
@@ -541,6 +559,7 @@ def login():
 
     session.clear()
     session["user_id"] = user["id"]
+    session["session_version"] = user["session_version"]
     session.permanent = True
 
     return jsonify({"message": "Logged in successfully."})
